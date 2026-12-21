@@ -82,6 +82,9 @@ header h1{font-size:30px}
       <button class="ghost" id="flip">Камер: урд</button>
       <button class="ghost" id="liveBtn">Шууд камер</button>
     </div>
+    <div class="row">
+      <button id="alarmBtn" class="on">Дохио: асаалттай</button>
+    </div>
     <p class="hint" id="useHint">Эхлээд «Сургах» хэсэгт ангилал бүрт 8–10 зураг нэмнэ үү.</p>
   </div>
 </section>
@@ -118,6 +121,14 @@ header h1{font-size:30px}
 #dlg p{margin:0 0 14px}
 #dlg .row{margin:0}
 </style>
+<style>
+#alarm{position:fixed;inset:0;z-index:50;display:grid;place-items:center;background:#e00000;color:#fff;text-align:center;padding:24px;animation:fl .5s steps(2) infinite}
+#alarm .big{font-size:clamp(36px,11vw,72px)}
+#alarm p{font-size:18px;margin:12px 0 0}
+@keyframes fl{0%{background:#e00000}50%{background:#7a0000}}
+.on{background:#e00000!important;border-color:#e00000!important;color:#fff!important}
+</style>
+<div id="alarm" class="hide" role="alert"><div><div class="big">НҮДНИЙ ШИЛГҮЙ!</div><p id="alarmPct"></p><p>Шилээ зүүнэ үү. Дохиог унтраах бол дэлгэц дээр дарна уу.</p></div></div>
 <div id="dlg" class="hide" role="dialog" aria-modal="true"><div><p id="dlgText"></p><div class="row"><button class="ghost" id="dlgNo">Болих</button><button class="danger" id="dlgYes">Устгах</button></div></div></div>
 
 <script src="tf.min.js"></script>
@@ -173,10 +184,29 @@ function classify(e){
   for(const c of data.classes)score[c.id]=0;
   for(let i=0;i<k;i++)score[all[i][1]]+=Math.exp((all[i][0]-1)*12);
   const tot=Object.values(score).reduce((a,b)=>a+b,0)||1;
-  return data.classes.map(c=>({name:c.name,p:score[c.id]/tot})).sort((a,b)=>b.p-a.p);
+  return data.classes.map(c=>({id:c.id,name:c.name,p:score[c.id]/tot})).sort((a,b)=>b.p-a.p);
 }
 function trainedCount(){return data.classes.filter(c=>c.samples.length).length}
+let alarmOn=true,actx=null,sirenNodes=null;
+try{alarmOn=localStorage.getItem('shil-alarm')!=='0'}catch(e){}
+function unlockAudio(){try{if(navigator.audioSession)navigator.audioSession.type='playback';if(!actx)actx=new (window.AudioContext||window.webkitAudioContext)();if(actx.state==='suspended')actx.resume()}catch(e){}}
+addEventListener('pointerdown',unlockAudio,{capture:true});
+function sirenStart(){
+  if(sirenNodes||!actx)return;
+  const o=actx.createOscillator(),g=actx.createGain(),l=actx.createOscillator(),lg=actx.createGain();
+  o.type='sawtooth';o.frequency.value=900;l.type='triangle';l.frequency.value=1.6;lg.gain.value=450;
+  l.connect(lg);lg.connect(o.frequency);g.gain.value=0.35;o.connect(g);g.connect(actx.destination);o.start();l.start();
+  sirenNodes=[o,l,g];
+}
+function sirenStop(){if(!sirenNodes)return;try{sirenNodes[0].stop();sirenNodes[1].stop()}catch(e){}sirenNodes=null}
+function isNoGlasses(name,id){return id==='c2'||/шилгүй/i.test(name)}
+function alarm(r){
+  const hit=alarmOn&&stream&&r.find(x=>isNoGlasses(x.name,x.id)&&x.p>=0.6);
+  if(hit){$('alarm').classList.remove('hide');$('alarmPct').textContent=Math.round(hit.p*100)+'%';sirenStart()}
+  else{$('alarm').classList.add('hide');sirenStop()}
+}
 function showResult(r){
+  alarm(r);
   $('result').classList.remove('hide');
   const top=r[0];
   $('resLabel').textContent=top.p<.55?'Тодорхойгүй ('+top.name+'?)':top.name;
@@ -205,9 +235,13 @@ async function startLive(trainOnly){
     const v=$('live');v.srcObject=stream;await v.play();v.style.setProperty('--mir',facing==='user'?-1:1);v.classList.remove('hide');$('photo').classList.add('hide');
     $('liveBtn').textContent='Шууд камер зогсоох';
     if(!trainOnly)liveTimer=setInterval(()=>{if(v.readyState>=2&&!busy&&trainedCount()>=2)showResult(classify(embed(v)))},400);
-  }catch(e){stream=null;$('liveBtn').classList.add('hide');$('result').classList.remove('hide');$('resLabel').textContent='Шууд камер энд хаалттай';$('resBars').textContent='Claude дотор нээгдсэн үед хөтөч шууд видеог хаадаг. «Зураг авах» товчоор зураг аваад таниулна уу.'}
+  }catch(e){stream=null;$('liveBtn').classList.add('hide');$('result').classList.remove('hide');$('resLabel').textContent='Камер нээгдсэнгүй';$('resBars').textContent='Камерт хандах зөвшөөрөл өгнө үү: iPhone-ий Settings → Safari → Camera → Allow. Дараа нь аппаа дахин нээнэ.'}
 }
-function stopLive(){clearInterval(liveTimer);if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('live').classList.add('hide');$('liveBtn').textContent='Шууд камер'}
+function stopLive(){clearInterval(liveTimer);$('alarm').classList.add('hide');sirenStop();if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('live').classList.add('hide');$('liveBtn').textContent='Шууд камер'}
+function paintAlarmBtn(){$('alarmBtn').textContent='Дохио: '+(alarmOn?'асаалттай':'унтраалттай');$('alarmBtn').classList.toggle('on',alarmOn);$('alarmBtn').classList.toggle('ghost',!alarmOn)}
+paintAlarmBtn();
+$('alarmBtn').addEventListener('click',()=>{alarmOn=!alarmOn;try{localStorage.setItem('shil-alarm',alarmOn?'1':'0')}catch(e){}paintAlarmBtn();if(!alarmOn){$('alarm').classList.add('hide');sirenStop()}});
+$('alarm').addEventListener('click',()=>{alarmOn=false;try{localStorage.setItem('shil-alarm','0')}catch(e){}paintAlarmBtn();$('alarm').classList.add('hide');sirenStop()});
 $('liveBtn').addEventListener('click',()=>stream?stopLive():startLive());
 
 /* ---------- training UI ---------- */
